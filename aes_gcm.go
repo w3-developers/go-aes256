@@ -5,64 +5,62 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"errors"
-	"io"
 )
 
+const KeySize = 32
+
 var (
-	ErrNonceOrCiphertextIsNil = errors.New("nonce or ciphertext is nil")
+	ErrInvalidKeySize     = errors.New("aes256: key must be 32 bytes")
+	ErrCiphertextTooShort = errors.New("aes256: ciphertext too short")
 )
 
 type AES256GCM struct {
-	key []byte
+	aead cipher.AEAD
 }
 
-func NewAES256GCM(key []byte) *AES256GCM {
-	return &AES256GCM{key: key}
+func NewAES256GCM(key []byte) (*AES256GCM, error) {
+	if len(key) != KeySize {
+		return nil, ErrInvalidKeySize
+	}
+
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+
+	return &AES256GCM{aead: aead}, nil
 }
 
 func (a *AES256GCM) Encrypt(plaintext []byte) ([]byte, error) {
-	block, err := aes.NewCipher(a.key)
-	if err != nil {
-		return nil, err
-	}
-
-	aesGCM, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	nonce := make([]byte, aesGCM.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, err
-	}
-
-	ciphertext := aesGCM.Seal(nil, nonce, plaintext, nil)
-
-	out := make([]byte, 0, len(nonce)+len(ciphertext))
-	out = append(out, nonce...)
-	out = append(out, ciphertext...)
-
-	return out, nil
+	return a.EncryptWithAAD(plaintext, nil)
 }
 
 func (a *AES256GCM) Decrypt(data []byte) ([]byte, error) {
-	block, err := aes.NewCipher(a.key)
-	if err != nil {
+	return a.DecryptWithAAD(data, nil)
+}
+
+func (a *AES256GCM) EncryptWithAAD(plaintext, aad []byte) ([]byte, error) {
+	nonceSize := a.aead.NonceSize()
+	out := make([]byte, nonceSize, nonceSize+len(plaintext)+a.aead.Overhead())
+	if _, err := rand.Read(out); err != nil {
 		return nil, err
 	}
 
-	aesGCM, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
+	return a.aead.Seal(out, out, plaintext, aad), nil
+}
+
+func (a *AES256GCM) DecryptWithAAD(data, aad []byte) ([]byte, error) {
+	nonceSize := a.aead.NonceSize()
+	if len(data) < nonceSize+a.aead.Overhead() {
+		return nil, ErrCiphertextTooShort
 	}
 
-	nonceSize := aesGCM.NonceSize()
-	if len(data) < nonceSize {
-		return nil, ErrNonceOrCiphertextIsNil
-	}
+	nonce, ciphertext := data[:nonceSize], data[nonceSize:]
 
-	nonce := data[:nonceSize]
-	ciphertext := data[nonceSize:]
-
-	return aesGCM.Open(nil, nonce, ciphertext, nil)
+	return a.aead.Open(nil, nonce, ciphertext, aad)
 }
